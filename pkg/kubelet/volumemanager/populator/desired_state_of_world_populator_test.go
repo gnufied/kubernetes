@@ -1157,11 +1157,62 @@ func TestCheckVolumeFSResize(t *testing.T) {
 		func() {
 			tc.resize(t, pv, pvc, dswp)
 
-			resizeRequiredVolumes := reprocess(tCtx, dswp, uniquePodName, fakeDSW, fakeASW, *pv.Spec.Capacity.Storage())
+			resizeRequiredVolumes := reprocess(tCtx, dswp, uniquePodName)
 
 			tc.verify(t, resizeRequiredVolumes, uniqueVolumeName)
 		}()
 	}
+}
+
+func TestRWXBlockVolumeExpansionWithRoundedPVCapacity(t *testing.T) {
+	tCtx := ktesting.Init(t)
+
+	pv, pvc := createResizeRelatedVolumes(ptr.To(v1.PersistentVolumeBlock))
+	pv.Spec.AccessModes = []v1.PersistentVolumeAccessMode{v1.ReadWriteMany}
+	pvc.Spec.AccessModes = pv.Spec.AccessModes
+
+	pod := createPodWithVolume("pod", pv.Name, "file-bound", []v1.Container{{
+		VolumeDevices: []v1.VolumeDevice{{Name: pv.Name, DevicePath: "/dev/test"}},
+	}})
+
+	dswp, podManager, dsw, _, _ := createDswpWithVolume(t, pv, pvc)
+	podManager.AddPod(pod)
+	dswp.findAndAddNewPods(tCtx)
+	reconcileASW(dswp.actualStateOfWorld, dsw, t)
+
+	volumes := dsw.GetVolumesToMount()
+	require.Len(t, volumes, 1)
+	vol := volumes[0]
+	require.Empty(t, reprocess(tCtx, dswp, vol.PodName))
+
+	// Allocating a larger size alone does not mean the controller has expanded the PV.
+	pvc.Spec.Resources.Requests = volumeCapacity(2)
+	pvc.Status.AllocatedResources = pvc.Spec.Resources.Requests
+	require.Empty(t, reprocess(tCtx, dswp, vol.PodName))
+
+	// Another node has finished expansion, but this node still needs to expand once.
+	allocated := pvc.Status.AllocatedResources[v1.ResourceStorage]
+	rounded := allocated
+	rounded.Add(resource.MustParse("103"))
+	pv.Spec.Capacity = v1.ResourceList{v1.ResourceStorage: rounded}
+	pvc.Status.Capacity = pvc.Status.AllocatedResources
+	require.Equal(t, []v1.UniqueVolumeName{vol.VolumeName}, reprocess(tCtx, dswp, vol.PodName))
+	require.True(t, dswp.actualStateOfWorld.MarkVolumeAsResized(vol.VolumeName, allocated))
+	require.Empty(t, reprocess(tCtx, dswp, vol.PodName))
+
+	// An explicit node resize still needs reconciliation when ASOW equals the allocation.
+	pvc.Spec.Resources.Requests = pv.Spec.Capacity
+	for _, status := range []v1.ClaimResourceStatus{v1.PersistentVolumeClaimNodeResizePending, v1.PersistentVolumeClaimNodeResizeInProgress} {
+		pvc.Status.AllocatedResourceStatuses = map[v1.ResourceName]v1.ClaimResourceStatus{v1.ResourceStorage: status}
+		require.Equal(t, []v1.UniqueVolumeName{vol.VolumeName}, reprocess(tCtx, dswp, vol.PodName), "resize status: %s", status)
+	}
+	pvc.Status.AllocatedResourceStatuses = nil
+	require.Empty(t, reprocess(tCtx, dswp, vol.PodName))
+
+	// A later allocation can grow even if it still fits within the same PV capacity.
+	pvc.Status.AllocatedResources = pv.Spec.Capacity
+	pvc.Status.Capacity = pv.Spec.Capacity
+	require.Equal(t, []v1.UniqueVolumeName{vol.VolumeName}, reprocess(tCtx, dswp, vol.PodName))
 }
 
 func TestCheckVolumeSELinux(t *testing.T) {
@@ -1449,18 +1500,13 @@ func clearASW(asw cache.ActualStateOfWorld, dsw cache.DesiredStateOfWorld, t *te
 	}
 }
 
-func reprocess(ctx context.Context, dswp *desiredStateOfWorldPopulator, uniquePodName types.UniquePodName,
-	dsw cache.DesiredStateOfWorld, asw cache.ActualStateOfWorld, newSize resource.Quantity) []v1.UniqueVolumeName {
+func reprocess(ctx context.Context, dswp *desiredStateOfWorldPopulator, uniquePodName types.UniquePodName) []v1.UniqueVolumeName {
 	logger := klog.FromContext(ctx)
 	dswp.ReprocessPod(uniquePodName)
 	dswp.findAndAddNewPods(ctx)
-	return getResizeRequiredVolumes(logger, dsw, asw, newSize)
-}
-
-func getResizeRequiredVolumes(logger klog.Logger, dsw cache.DesiredStateOfWorld, asw cache.ActualStateOfWorld, newSize resource.Quantity) []v1.UniqueVolumeName {
 	resizeRequiredVolumes := []v1.UniqueVolumeName{}
-	for _, volumeToMount := range dsw.GetVolumesToMount() {
-		_, _, err := asw.PodExistsInVolume(logger, volumeToMount.PodName, volumeToMount.VolumeName, newSize, "" /* SELinuxContext */)
+	for _, volumeToMount := range dswp.desiredStateOfWorld.GetVolumesToMount() {
+		_, _, err := dswp.actualStateOfWorld.PodExistsInVolume(logger, volumeToMount.PodName, volumeToMount.VolumeName, volumeToMount.DesiredPersistentVolumeSize, "" /* SELinuxContext */)
 		if cache.IsFSResizeRequiredError(err) {
 			resizeRequiredVolumes = append(resizeRequiredVolumes, volumeToMount.VolumeName)
 		}

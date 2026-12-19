@@ -1,0 +1,102 @@
+# Node plugin of the shared RWX test driver. The CSI node service of each
+# node runs inside e2e.test; the "mock" container only proxies the CSI socket
+# to it. The privileged "helper" container performs the bind mounts and loop
+# device operations requested by the node service. hostPID lets the test
+# pause and restart the kubelet of the node.
+kind: DaemonSet
+apiVersion: apps/v1
+metadata:
+  name: csi-rwx-expansion-node
+spec:
+  selector:
+    matchLabels:
+      app: csi-rwx-expansion-node
+  template:
+    metadata:
+      labels:
+        app: csi-rwx-expansion-node
+    spec:
+      hostPID: true
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0
+          args:
+            - --v=5
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/csi-rwx-expansion/csi.sock
+            - --timeout=1m
+          env:
+            - name: KUBE_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - mountPath: /csi
+              name: socket-dir
+            - mountPath: /registration
+              name: registration-dir
+        - name: mock
+          image: registry.k8s.io/sig-storage/hostpathplugin:v1.19.0
+          args:
+            - -v=5
+            - -nodeid=$(KUBE_NODE_NAME)
+            - -endpoint=/csi/csi.sock
+            - -proxy-endpoint=tcp://:9000
+          env:
+            - name: KUBE_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: spec.nodeName
+          ports:
+            - containerPort: 9000
+              name: socat
+          volumeMounts:
+            - mountPath: /csi
+              name: socket-dir
+        - name: helper
+          image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+          command:
+            - sleep
+            - "1000000"
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - mountPath: /var/lib/kubelet/pods
+              name: kubelet-pods-dir
+              mountPropagation: Bidirectional
+            - mountPath: /var/lib/kubelet/plugins
+              name: kubelet-plugins-dir
+              mountPropagation: Bidirectional
+            - mountPath: /dev
+              name: dev-dir
+            - mountPath: /var/local/rwx-e2e
+              name: backing-dir
+      volumes:
+        - name: socket-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins/csi-rwx-expansion
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+        - name: kubelet-pods-dir
+          hostPath:
+            path: /var/lib/kubelet/pods
+            type: Directory
+        - name: kubelet-plugins-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins
+            type: Directory
+        - name: dev-dir
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: backing-dir
+          hostPath:
+            # The test runner mounts the same host directory here on every test node.
+            path: /var/local/rwx-e2e
+            type: Directory

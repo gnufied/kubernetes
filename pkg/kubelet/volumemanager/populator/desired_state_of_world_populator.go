@@ -514,12 +514,21 @@ func (dswp *desiredStateOfWorldPopulator) checkVolumeFSResize(
 		return
 	}
 
-	pvCap := volumeSpec.PersistentVolume.Spec.Capacity.Storage().DeepCopy()
-	pvcStatusCap := pvc.Status.Capacity.Storage().DeepCopy()
-	dswp.desiredStateOfWorld.UpdatePersistentVolumeSize(uniqueVolumeName, pvCap)
-	logger.V(5).Info("NodeExpandVolume updating size", "actualSize", pvcStatusCap.String(), "desiredSize", pvCap.String(), "volumeName", uniqueVolumeName)
+	desiredSize := volumeSpec.PersistentVolume.Spec.Capacity[v1.ResourceStorage]
+	allocatedSize := pvc.Status.AllocatedResources[v1.ResourceStorage]
+	resizeStatus := pvc.Status.AllocatedResourceStatuses[v1.ResourceStorage]
+
+	// After a resize, ASOW records the allocation even if the driver rounded PV capacity up.
+	// Keep the PV target while a resize is active so the node can finish pending work.
+	if resizeStatus == "" && allocatedSize.Sign() > 0 && allocatedSize.Cmp(desiredSize) < 0 {
+		desiredSize = allocatedSize
+	}
+
+	pvcStatusCap := pvc.Status.Capacity.Storage()
+	dswp.desiredStateOfWorld.UpdatePersistentVolumeSize(uniqueVolumeName, desiredSize)
+	logger.V(5).Info("NodeExpandVolume updating size", "actualSize", pvcStatusCap.String(), "desiredSize", desiredSize.String(), "volumeName", uniqueVolumeName)
 	// in case the actualStateOfWorld was rebuild after kubelet restart ensure that claimSize is set to accurate value
-	dswp.actualStateOfWorld.InitializeClaimSize(logger, uniqueVolumeName, pvcStatusCap)
+	dswp.actualStateOfWorld.InitializeClaimSize(logger, uniqueVolumeName, *pvcStatusCap)
 }
 
 // podPreviouslyProcessed returns true if the volumes for this pod have already

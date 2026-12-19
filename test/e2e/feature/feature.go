@@ -351,6 +351,19 @@ var (
 	// Used in combination with user namespaces
 	ProcMountType = framework.WithFeature(framework.ValidFeatures.Add("ProcMountType"))
 
+	// Owner: sig-storage
+	// Marks ReadWriteMany volume expansion tests that need two nodes which
+	// mount the same host directory at /var/local/rwx-e2e and carry the
+	// storage.e2e.kubernetes.io/rwx-shared-backing label, as set up by
+	// test/e2e/testing-manifests/storage-csi/rwx-expansion/run_kind_e2e.sh.
+	RWXVolumeExpansion = framework.WithFeature(framework.ValidFeatures.Add("RWXVolumeExpansion"))
+
+	// Owner: sig-storage
+	// Marks the raw block variant of the RWXVolumeExpansion tests. In addition
+	// to the RWXVolumeExpansion requirements, the nodes must be able to attach
+	// loop devices.
+	RWXVolumeExpansionRawBlock = framework.WithFeature(framework.ValidFeatures.Add("RWXVolumeExpansionRawBlock"))
+
 	// Owner: sig-cloud-provider
 	// TODO: document the feature (when to use this feature for a test)
 	Reboot = framework.WithFeature(framework.ValidFeatures.Add("Reboot"))

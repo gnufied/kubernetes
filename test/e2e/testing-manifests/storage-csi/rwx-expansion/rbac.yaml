@@ -1,0 +1,35 @@
+# Grants the controller sidecars of the shared RWX test driver the
+# permissions defined by external-provisioner/rbac.yaml and
+# external-resizer/rbac.yaml.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: csi-rwx-expansion
+
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csi-rwx-expansion-provisioner-role
+subjects:
+  - kind: ServiceAccount
+    name: csi-rwx-expansion
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: external-provisioner-runner
+  apiGroup: rbac.authorization.k8s.io
+
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csi-rwx-expansion-resizer-role
+subjects:
+  - kind: ServiceAccount
+    name: csi-rwx-expansion
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: external-resizer-runner
+  apiGroup: rbac.authorization.k8s.io
